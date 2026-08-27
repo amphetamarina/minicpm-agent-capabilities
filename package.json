@@ -1,0 +1,21 @@
+{
+  "name": "minicpm-agent-capabilities",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "bun test",
+    "eval": "bun run src/cli.ts --suite full",
+    "eval:smoke": "bun run src/cli.ts --suite smoke"
+  },
+  "dependencies": {
+    "@mariozechner/pi-agent-core": "0.73.1",
+    "@mariozechner/pi-ai": "0.73.1",
+    "typebox": "1.1.24"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.0",
+    "typescript": "5.9.3"
+  }
+}

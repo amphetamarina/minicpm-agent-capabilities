@@ -1,0 +1,20 @@
+diff --git a/common/chat.cpp b/common/chat.cpp
+index 743ecde..c4e0d7b 100644
+--- a/common/chat.cpp
++++ b/common/chat.cpp
+@@ -3289,7 +3289,12 @@ static common_chat_params common_chat_params_init_minicpm5(const common_chat_tem
+             auto max_calls  = inputs.parallel_tool_calls ? -1 : 1;
+             auto tool_calls = p.trigger_rule("tool-call", p.repeat(tool_choice + p.space(), 1, max_calls));
+-
++
+-            auto content = p.content(p.until("<function"));
++            // OpenAI tool_choice=required must not permit an unbounded prose
++            // prefix: the model can otherwise exhaust max_tokens before the
++            // grammar reaches the mandatory tool call.
++            auto content = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED
++                ? p.eps()
++                : p.content(p.until("<function"));
+-
++
+             return generation_prompt + reasoning + content + tool_calls + p.end();
+         }

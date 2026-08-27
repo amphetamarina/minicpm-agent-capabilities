@@ -1,0 +1,156 @@
+[tools]
+bun = "1.3.14"
+"llama.cpp" = "10649"
+cmake = "4.4.3"
+
+[env]
+_.path = ["{{config_root}}/node_modules/.bin"]
+MINICPM_CONTEXT = "8192"
+MINICPM_MAX_TOKENS = "512"
+MINICPM_REASONING_BUDGET = "64"
+MINICPM_REASONING_BUDGET_AFTER_TOOL = "96"
+MINICPM_REASONING_BUDGET_SCOPE = "all"
+MINICPM_AGENT_ATTEMPTS = "3"
+MINICPM_MAX_TURNS = "12"
+MINICPM_PROMPT_VARIANT = "protocol"
+MINICPM_INITIAL_TOOL_CHOICE = "requested"
+MINICPM_TEMPERATURE = "0.8"
+MINICPM_TOP_P = "0.95"
+MINICPM_REPEAT_PENALTY = "1.05"
+
+[tasks.setup]
+description = "Install the pinned Bun and project dependencies"
+run = "bun install --frozen-lockfile"
+
+[tasks.check]
+description = "Type-check and test the harness without loading a model"
+depends = ["setup"]
+run = ["bunx tsc --noEmit", "bun test"]
+
+[tasks."model:download"]
+description = "Download and verify the 657 MB MiniCPM5 Q4 model (resumable)"
+run = '''
+mkdir -p models
+if [ ! -f models/MiniCPM5-1B-Q4_K_M.gguf.verified ]; then
+  curl --fail --location --retry 3 --retry-all-errors --continue-at - \
+    --output models/MiniCPM5-1B-Q4_K_M.gguf \
+    https://huggingface.co/openbmb/MiniCPM5-1B-GGUF/resolve/main/MiniCPM5-1B-Q4_K_M.gguf
+  echo '81b64d05a23b17b34c475f42b3e72fbde62d4b92cc34541f7a8031d0752deafa  models/MiniCPM5-1B-Q4_K_M.gguf' | sha256sum --check
+  touch models/MiniCPM5-1B-Q4_K_M.gguf.verified
+fi
+'''
+
+[tasks."model:download:q8"]
+description = "Download and verify the 1.1 GB MiniCPM5 Q8 model (resumable)"
+run = '''
+mkdir -p models
+if [ ! -f models/MiniCPM5-1B-Q8_0.gguf.verified ]; then
+  curl --fail --location --retry 3 --retry-all-errors --continue-at - \
+    --output models/MiniCPM5-1B-Q8_0.gguf \
+    https://huggingface.co/openbmb/MiniCPM5-1B-GGUF/resolve/main/MiniCPM5-1B-Q8_0.gguf
+  echo '0dc7638539067268774c275a14a6ec9c7e01f7eeb2cff606c8590361fa527e4c  models/MiniCPM5-1B-Q8_0.gguf' | sha256sum --check
+  touch models/MiniCPM5-1B-Q8_0.gguf.verified
+fi
+'''
+
+[tasks."model:download:f16"]
+description = "Download and verify the 2.1 GB MiniCPM5 F16 model (resumable)"
+run = '''
+mkdir -p models
+if [ ! -f models/MiniCPM5-1B-F16.gguf.verified ]; then
+  curl --fail --location --retry 3 --retry-all-errors --continue-at - \
+    --output models/MiniCPM5-1B-F16.gguf \
+    https://huggingface.co/openbmb/MiniCPM5-1B-GGUF/resolve/main/MiniCPM5-1B-F16.gguf
+  echo '68c40b08b1242754a107b9510af89aa75b10c75843ca7844643c70956b7f1e3d  models/MiniCPM5-1B-F16.gguf' | sha256sum --check
+  touch models/MiniCPM5-1B-F16.gguf.verified
+fi
+'''
+
+[tasks.serve]
+description = "Run MiniCPM5-1B Q4_K_M on CPU with conservative limits"
+depends = ["model:download"]
+run = '''
+exec nice -n 10 llama-server \
+  --model "${MINICPM_MODEL_FILE:-models/MiniCPM5-1B-Q4_K_M.gguf}" \
+  --alias "${MINICPM_MODEL:-MiniCPM5-1B}" \
+  --host 127.0.0.1 \
+  --port 8080 \
+  --ctx-size "${MINICPM_CONTEXT:-4096}" \
+  --threads "${MINICPM_THREADS:-4}" \
+  --threads-batch "${MINICPM_THREADS:-4}" \
+  --parallel 1 \
+  --batch-size 128 \
+  --ubatch-size 128 \
+  --jinja \
+  --reasoning on \
+  --reasoning-budget "${MINICPM_SERVER_REASONING_BUDGET:--1}" \
+  --reasoning-format deepseek \
+  --no-webui
+'''
+
+[tasks."llama:build:patched"]
+description = "Build a low-priority llama-server with strict MiniCPM required-tool grammar"
+run = '''
+mkdir -p .cache
+if [ ! -d .cache/llama.cpp/.git ]; then
+  git init .cache/llama.cpp
+  git -C .cache/llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git
+  git -C .cache/llama.cpp fetch --depth 1 origin cb300598d5f90189cb69d2702f4930aaf99d32a2
+  git -C .cache/llama.cpp checkout --detach FETCH_HEAD
+fi
+if ! rg --quiet 'OpenAI tool_choice=required must not permit' .cache/llama.cpp/common/chat.cpp; then
+  git -C .cache/llama.cpp apply ../../patches/llama-minicpm-required-tool.patch
+fi
+cmake -S .cache/llama.cpp -B .cache/llama.cpp/build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DGGML_CUDA=OFF \
+  -DLLAMA_CURL=OFF \
+  -DLLAMA_BUILD_TESTS=OFF \
+  -DLLAMA_BUILD_EXAMPLES=OFF \
+  -DLLAMA_BUILD_UI=OFF \
+  -DLLAMA_USE_PREBUILT_UI=OFF \
+  -DLLAMA_BUILD_SERVER=ON
+nice -n 10 cmake --build .cache/llama.cpp/build --target llama-server --parallel "${MINICPM_BUILD_JOBS:-2}"
+'''
+
+[tasks."serve:patched"]
+description = "Run the patched llama-server for reliable required MiniCPM tool calls"
+depends = ["llama:build:patched", "model:download:q8"]
+run = '''
+exec nice -n 10 .cache/llama.cpp/build/bin/llama-server \
+  --model "${MINICPM_MODEL_FILE:-models/MiniCPM5-1B-Q8_0.gguf}" \
+  --alias "${MINICPM_MODEL:-MiniCPM5-1B}" \
+  --host 127.0.0.1 \
+  --port 8080 \
+  --ctx-size "${MINICPM_CONTEXT:-8192}" \
+  --threads "${MINICPM_THREADS:-4}" \
+  --threads-batch "${MINICPM_THREADS:-4}" \
+  --parallel 1 \
+  --batch-size 128 \
+  --ubatch-size 128 \
+  --jinja \
+  --reasoning on \
+  --reasoning-budget "${MINICPM_SERVER_REASONING_BUDGET:--1}" \
+  --reasoning-format deepseek \
+  --no-webui
+'''
+
+[tasks."eval:smoke"]
+description = "Run the two-case smoke subset sequentially (server must be running)"
+depends = ["setup"]
+run = "bun run src/cli.ts --suite smoke"
+
+[tasks."eval:smoke:repeat"]
+description = "Run the core smoke subset across three deterministic seeds"
+depends = ["setup"]
+run = "bun run src/cli.ts --suite smoke --repeat 3"
+
+[tasks.eval]
+description = "Run the full small agentic evaluation (server must be running)"
+depends = ["setup"]
+run = "bun run src/cli.ts --suite full"
+
+[tasks."eval:list"]
+description = "List available evaluation cases without loading the model"
+depends = ["setup"]
+run = "bun run src/cli.ts --list"

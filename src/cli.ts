@@ -26,6 +26,12 @@ async function main() {
       })
     : evalCases.filter((testCase) => testCase.suites.includes(options.suite));
   const suite = options.caseIds.length ? "selected" : options.suite;
+  const requiresQ8 = selected.some((testCase) => testCase.suites.includes("linux-admin"));
+  if (requiresQ8 && config.model !== "MiniCPM5-1B-Q8_0") {
+    throw new Error(
+      `Linux-admin cases are Q8-only; received model ${JSON.stringify(config.model)}. Start \`mise run serve:linux-admin\` and run \`mise run eval:linux-admin\`.`,
+    );
+  }
 
   console.log(
     `MiniCPM agent evaluation: ${selected.length} case(s) x ${options.repeat} trial(s), model=${config.model}, prompt=${config.promptVariant}, firstTool=${config.initialToolChoice}, attempts=${config.agentAttempts}, thinking=on, reasoningBudget=${config.reasoningBudgetTokens || "unlimited"}->${config.reasoningBudgetAfterToolTokens || "unlimited"}/${config.reasoningBudgetScope}, context=${config.contextWindow}, maxTokens=${config.maxTokens}, temperature=${config.temperature}, topP=${config.topP}, repeatPenalty=${config.repeatPenalty}`,

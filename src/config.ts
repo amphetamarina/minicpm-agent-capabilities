@@ -52,9 +52,16 @@ function nonnegativeInteger(value: string | undefined, fallback: number, name: s
 
 function promptVariant(value: string | undefined): PromptVariant {
   const variant = value ?? "protocol";
-  if (variant !== "minimal" && variant !== "concise" && variant !== "protocol" && variant !== "examples") {
+  if (
+    variant !== "minimal" &&
+    variant !== "concise" &&
+    variant !== "protocol" &&
+    variant !== "examples" &&
+    variant !== "linux-admin" &&
+    variant !== "linux-admin-examples"
+  ) {
     throw new Error(
-      `MINICPM_PROMPT_VARIANT must be minimal, concise, protocol, or examples; received ${JSON.stringify(value)}`,
+      `MINICPM_PROMPT_VARIANT must be minimal, concise, protocol, examples, linux-admin, or linux-admin-examples; received ${JSON.stringify(value)}`,
     );
   }
   return variant;
@@ -118,8 +125,8 @@ export function parseCliArgs(args: string[]): CliOptions {
       options.list = true;
     } else if (arg === "--suite") {
       const value = args[++index];
-      if (value !== "smoke" && value !== "full") {
-        throw new Error(`--suite must be smoke or full, received ${JSON.stringify(value)}`);
+      if (value !== "smoke" && value !== "full" && value !== "linux-admin") {
+        throw new Error(`--suite must be smoke, full, or linux-admin; received ${JSON.stringify(value)}`);
       }
       options.suite = value;
     } else if (arg === "--case") {

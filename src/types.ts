@@ -1,5 +1,5 @@
-export type SuiteName = "smoke" | "full";
-export type PromptVariant = "minimal" | "concise" | "protocol" | "examples";
+export type SuiteName = "smoke" | "full" | "linux-admin";
+export type PromptVariant = "minimal" | "concise" | "protocol" | "examples" | "linux-admin" | "linux-admin-examples";
 export type InitialToolChoice = "auto" | "required" | "requested";
 export type ReasoningBudgetScope = "initial" | "all";
 

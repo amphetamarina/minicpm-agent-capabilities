@@ -7,7 +7,8 @@
     "check": "tsc --noEmit",
     "test": "bun test",
     "eval": "bun run src/cli.ts --suite full",
-    "eval:smoke": "bun run src/cli.ts --suite smoke"
+    "eval:smoke": "bun run src/cli.ts --suite smoke",
+    "eval:linux-admin": "mise run eval:linux-admin"
   },
   "dependencies": {
     "@mariozechner/pi-agent-core": "0.73.1",

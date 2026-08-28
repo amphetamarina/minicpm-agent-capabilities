@@ -5,6 +5,7 @@ import { Type } from "typebox";
 
 const MAX_TOOL_OUTPUT = 4_096;
 const BASH_TIMEOUT_MS = 5_000;
+const RECOMMENDATION_ONLY_COMMANDS = new Set(["df", "free", "journalctl", "ss", "systemctl"]);
 const ALLOWED_COMMANDS = new Set([
   "awk",
   "cat",
@@ -13,6 +14,7 @@ const ALLOWED_COMMANDS = new Set([
   "grep",
   "head",
   "ls",
+  "man",
   "pwd",
   "rg",
   "sed",
@@ -22,11 +24,16 @@ const ALLOWED_COMMANDS = new Set([
   "tr",
   "uniq",
   "wc",
+  "whatis",
 ]);
 
 function truncate(value: string): string {
   if (value.length <= MAX_TOOL_OUTPUT) return value;
   return `${value.slice(0, MAX_TOOL_OUTPUT)}\n[output truncated]`;
+}
+
+export function normalizeMiniCPMBashCommand(command: string): string {
+  return command.replace(/\s*\]?\s*<\/param>\s*<\/function>\s*$/i, "").trim();
 }
 
 export function resolveWorkspacePath(workspace: string, requestedPath: string): string {
@@ -49,6 +56,12 @@ export function resolveWorkspacePath(workspace: string, requestedPath: string): 
 export function validateBashCommand(command: string): void {
   if (!command.trim() || command.length > 1_000) throw new Error("command must contain 1-1000 characters");
   if (/[\0\r\n]/.test(command)) throw new Error("multi-line commands are not allowed");
+  const requestedCommand = command.trim().match(/^([A-Za-z0-9._-]+)/)?.[1];
+  if (requestedCommand && RECOMMENDATION_ONLY_COMMANDS.has(requestedCommand)) {
+    throw new Error(
+      `command ${JSON.stringify(requestedCommand)} is recommendation-only in this harness. Do not execute it; return the recommended command as the final answer.`,
+    );
+  }
   if (/\bawk\s+"[^"]*\$[0-9]/.test(command)) {
     throw new Error("Bash expands awk field variables such as $2 inside double quotes. Retry with the awk program in single quotes.");
   }
@@ -104,11 +117,18 @@ export function validateBashCommand(command: string): void {
   }
 }
 
-async function runBash(workspace: string, command: string, signal?: AbortSignal) {
+export async function runBash(workspace: string, command: string, signal?: AbortSignal) {
   validateBashCommand(command);
   const subprocess = Bun.spawn(["bash", "--noprofile", "--norc", "-c", command], {
     cwd: workspace,
-    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LANG: "C.UTF-8" },
+    env: {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      LANG: "C.UTF-8",
+      MANPAGER: "cat",
+      PAGER: "cat",
+      MANWIDTH: "100",
+      SYSTEMD_PAGER: "cat",
+    },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -124,7 +144,8 @@ async function runBash(workspace: string, command: string, signal?: AbortSignal)
     const [stdout, stderr] = await Promise.all([stdoutPromise, stderrPromise]);
     const combined = truncate([stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n"));
     if (signal?.aborted) throw new Error("bash command aborted");
-    if (exitCode !== 0) {
+    const upstreamFileError = /No such file or directory|cannot open (?:file )?['`]?[^\n]+(?:for reading)?/i.test(stderr);
+    if (exitCode !== 0 || upstreamFileError) {
       const guidance = /No such file or directory/.test(combined)
         ? " If the task asks you to recover or locate a file, use find or ls next instead of guessing another path."
         : /Is a directory/.test(combined)
@@ -132,7 +153,8 @@ async function runBash(workspace: string, command: string, signal?: AbortSignal)
           : /unexpected token [`']\)'/.test(combined)
             ? " Remove the unmatched trailing ) and retry the corrected command."
           : "";
-      throw new Error(`bash exited ${exitCode}: ${combined || "no output"}.${guidance}`);
+      const status = exitCode === 0 ? "pipeline contained an upstream file error" : `bash exited ${exitCode}`;
+      throw new Error(`${status}: ${combined || "no output"}.${guidance}`);
     }
     return { output: combined || "(no output)", exitCode };
   } finally {
@@ -156,8 +178,12 @@ export function createTools(workspace: string): AgentTool[] {
     executionMode: "sequential",
     async execute(_toolCallId, params, signal) {
       try {
-        const result = await runBash(workspace, params.command, signal);
-        return { content: [{ type: "text", text: result.output }], details: { command: params.command, ...result } };
+        const command = normalizeMiniCPMBashCommand(params.command);
+        const result = await runBash(workspace, command, signal);
+        return {
+          content: [{ type: "text", text: result.output }],
+          details: { command, ...(command === params.command ? {} : { rawCommand: params.command }), ...result },
+        };
       } catch (caught) {
         const message = caught instanceof Error ? caught.message : String(caught);
         if (/Absolute paths|No such file or directory/.test(message)) {

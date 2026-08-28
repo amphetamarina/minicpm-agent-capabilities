@@ -50,10 +50,26 @@ Never invent tool output.`;
 const EXAMPLES_SYSTEM_PROMPT = `${PROTOCOL_SYSTEM_PROMPT}
 The preceding conversation contains tool-use demonstrations. Adapt their protocol to the current request; never reuse demonstration paths, commands, or answers.`;
 
+const LINUX_ADMIN_SYSTEM_PROMPT = `You are a coding agent performing basic Linux system administration in a Bash environment.
+Use the available tools immediately and base every answer on requested tool evidence.
+The current working directory is the workspace root. Use named relative paths exactly and never add /workspace or another prefix.
+Commands such as man, grep, and cat are executables, not file paths. To consult documentation for a command, run man followed by that command name; pipe the manual output to grep when a specific entry is requested. Put -- before a grep pattern that begins with a dash.
+When the user gives a complete Bash command and says to run it exactly, copy that command unchanged before summarizing its output.
+When two text conditions must both match the same record, use consecutive grep stages or an equivalent conjunction; regex alternation means either condition, not both.
+Keep Bash commands simple and read-only. Pass the direct command without bash -c, redirection, or error suppression.
+After a tool error, use the error to correct the command instead of repeating or inventing paths.
+If asked to recommend rather than execute an administrative command, inspect the supplied evidence, then stop using tools and return the recommendation as final text.
+After gathering evidence, obey the requested final format exactly. Never invent tool output.`;
+
+const LINUX_ADMIN_EXAMPLES_SYSTEM_PROMPT = `${LINUX_ADMIN_SYSTEM_PROMPT}
+The preceding conversation contains tool-use demonstrations. Generalize their action patterns to the current request; never reuse their command names, paths, search terms, or answers.`;
+
 function systemPrompt(variant: RunConfig["promptVariant"]): string {
   if (variant === "minimal") return MINIMAL_SYSTEM_PROMPT;
   if (variant === "concise") return CONCISE_SYSTEM_PROMPT;
   if (variant === "examples") return EXAMPLES_SYSTEM_PROMPT;
+  if (variant === "linux-admin") return LINUX_ADMIN_SYSTEM_PROMPT;
+  if (variant === "linux-admin-examples") return LINUX_ADMIN_EXAMPLES_SYSTEM_PROMPT;
   return PROTOCOL_SYSTEM_PROMPT;
 }
 
@@ -107,6 +123,77 @@ function exampleMessages(model: Model<"openai-completions">): AgentMessage[] {
       timestamp: base + 2,
     },
     assistant([{ type: "text", text: "LINES=5" }], "stop", 3),
+  ];
+}
+
+function linuxAdminExampleMessages(model: Model<"openai-completions">): AgentMessage[] {
+  const base = Date.now() - 10_000;
+  const assistant = (content: AssistantMessage["content"], stopReason: AssistantMessage["stopReason"], offset: number) => ({
+    role: "assistant" as const,
+    content,
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    usage: ZERO_USAGE,
+    stopReason,
+    timestamp: base + offset,
+  });
+
+  return [
+    {
+      role: "user",
+      content: "Use bash to consult man head and print the entry for its long --lines option. Reply with exactly OPTION=-n.",
+      timestamp: base,
+    },
+    assistant(
+      [
+        {
+          type: "toolCall",
+          id: "example_man_call",
+          name: "bash",
+          arguments: { command: "man head | grep -A 1 -- '--lines'" },
+        },
+      ],
+      "toolUse",
+      1,
+    ),
+    {
+      role: "toolResult",
+      toolCallId: "example_man_call",
+      toolName: "bash",
+      content: [{ type: "text", text: "       -n, --lines=[-]NUM\n              print the first NUM lines" }],
+      details: {},
+      isError: false,
+      timestamp: base + 2,
+    },
+    assistant([{ type: "text", text: "OPTION=-n" }], "stop", 3),
+    {
+      role: "user",
+      content: "Use bash to run exactly cat tickets/follow.txt. Do not execute the command you recommend. Reply with exactly COMMAND=<command>.",
+      timestamp: base + 4,
+    },
+    assistant(
+      [
+        {
+          type: "toolCall",
+          id: "example_recommendation_call",
+          name: "bash",
+          arguments: { command: "cat tickets/follow.txt" },
+        },
+      ],
+      "toolUse",
+      5,
+    ),
+    {
+      role: "toolResult",
+      toolCallId: "example_recommendation_call",
+      toolName: "bash",
+      content: [{ type: "text", text: "Need to continuously follow new lines appended to logs/demo.log." }],
+      details: {},
+      isError: false,
+      timestamp: base + 6,
+    },
+    assistant([{ type: "text", text: "COMMAND=tail -f logs/demo.log" }], "stop", 7),
   ];
 }
 
@@ -216,6 +303,21 @@ export async function checkServer(config: RunConfig): Promise<void> {
     });
   }
   if (!response.ok) throw new Error(`MiniCPM server returned HTTP ${response.status} from ${url}`);
+  const body = (await response.json()) as { data?: Array<{ id?: string; meta?: { ftype?: string } }> };
+  const serverModels = body.data?.map((model) => model.id).filter((id): id is string => typeof id === "string") ?? [];
+  if (serverModels.length > 0 && !serverModels.includes(config.model)) {
+    throw new Error(
+      `MiniCPM server exposes ${serverModels.map((id) => JSON.stringify(id)).join(", ")}, not requested model ${JSON.stringify(config.model)}. Start the matching server task.`,
+    );
+  }
+  if (config.model === "MiniCPM5-1B-Q8_0") {
+    const servedModel = body.data?.find((model) => model.id === config.model);
+    if (servedModel?.meta?.ftype?.toUpperCase() !== "Q8_0") {
+      throw new Error(
+        `Linux-admin evaluation requires server metadata ftype=Q8_0; received ${JSON.stringify(servedModel?.meta?.ftype ?? "missing")}. Start \`mise run serve:linux-admin\`.`,
+      );
+    }
+  }
 }
 
 export async function runCase(testCase: EvalCase, config: RunConfig, trial = 1): Promise<CaseResult> {
@@ -253,7 +355,12 @@ export async function runCase(testCase: EvalCase, config: RunConfig, trial = 1):
         model,
         thinkingLevel: "high",
         tools: caseTools,
-        messages: config.promptVariant === "examples" ? exampleMessages(model) : [],
+        messages:
+          config.promptVariant === "examples"
+            ? exampleMessages(model)
+            : config.promptVariant === "linux-admin-examples"
+              ? linuxAdminExampleMessages(model)
+              : [],
       },
       getApiKey: () => "local",
       toolExecution: "sequential",

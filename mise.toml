@@ -132,6 +132,28 @@ exec nice -n 10 .cache/llama.cpp/build/bin/llama-server \
   --reasoning on \
   --reasoning-budget "${MINICPM_SERVER_REASONING_BUDGET:--1}" \
   --reasoning-format deepseek \
+--no-webui
+'''
+
+[tasks."serve:linux-admin"]
+description = "Run the fixed Q8 server for the basic Linux-admin evaluation"
+depends = ["llama:build:patched", "model:download:q8"]
+run = '''
+exec nice -n 10 .cache/llama.cpp/build/bin/llama-server \
+  --model models/MiniCPM5-1B-Q8_0.gguf \
+  --alias MiniCPM5-1B-Q8_0 \
+  --host 127.0.0.1 \
+  --port 8080 \
+  --ctx-size 8192 \
+  --threads "${MINICPM_THREADS:-4}" \
+  --threads-batch "${MINICPM_THREADS:-4}" \
+  --parallel 1 \
+  --batch-size 128 \
+  --ubatch-size 128 \
+  --jinja \
+  --reasoning on \
+  --reasoning-budget "${MINICPM_SERVER_REASONING_BUDGET:--1}" \
+  --reasoning-format deepseek \
   --no-webui
 '''
 
@@ -149,6 +171,11 @@ run = "bun run src/cli.ts --suite smoke --repeat 3"
 description = "Run the full small agentic evaluation (server must be running)"
 depends = ["setup"]
 run = "bun run src/cli.ts --suite full"
+
+[tasks."eval:linux-admin"]
+description = "Run the 18-case basic Linux-admin evaluation sequentially against the Q8 server"
+depends = ["setup"]
+run = "MINICPM_MODEL=MiniCPM5-1B-Q8_0 MINICPM_PROMPT_VARIANT=linux-admin MINICPM_AGENT_ATTEMPTS=2 MINICPM_MAX_TURNS=6 MINICPM_MAX_TOKENS=384 MINICPM_REASONING_BUDGET_AFTER_TOOL=48 bun run src/cli.ts --suite linux-admin"
 
 [tasks."eval:list"]
 description = "List available evaluation cases without loading the model"

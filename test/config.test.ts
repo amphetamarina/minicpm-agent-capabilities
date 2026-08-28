@@ -16,6 +16,10 @@ describe("parseCliArgs", () => {
     });
   });
 
+  test("accepts the Linux admin suite", () => {
+    expect(parseCliArgs(["--suite", "linux-admin"]).suite).toBe("linux-admin");
+  });
+
   test("rejects unknown arguments", () => {
     expect(() => parseCliArgs(["--wat"])).toThrow("Unknown argument");
   });
@@ -52,6 +56,8 @@ describe("loadRunConfig", () => {
 
   test("accepts the concise prompt variant", () => {
     expect(loadRunConfig({ MINICPM_PROMPT_VARIANT: "concise" }).promptVariant).toBe("concise");
+    expect(loadRunConfig({ MINICPM_PROMPT_VARIANT: "linux-admin" }).promptVariant).toBe("linux-admin");
+    expect(loadRunConfig({ MINICPM_PROMPT_VARIANT: "linux-admin-examples" }).promptVariant).toBe("linux-admin-examples");
   });
 
   test("accepts an initial-turn-only reasoning budget", () => {

@@ -4,6 +4,8 @@ This repository evaluates [MiniCPM5-1B](https://huggingface.co/openbmb/MiniCPM5-
 
 The measured stable configuration is Q8 at an 8,192-token context with thinking enabled. A small llama.cpp compatibility patch makes OpenAI `tool_choice: "required"` actually require MiniCPM XML immediately after thinking. With that setup, the core two-case suite passed 6/6 trials across three seeds.
 
+The repository also includes an 18-case, Q8-only basic Linux-admin suite. Its first measured sweep passed 5/18 with a 45.6 average score: manual lookup and direct `cat` interpretation were strongest, while synthesized grep pipelines and common-command selection were unreliable. See [the measured Linux-admin run](docs/linux-admin-2026-08-28.md).
+
 ## Evaluations
 
 | Case | Capability | Smoke | Full |
@@ -16,6 +18,15 @@ The measured stable configuration is Q8 at an 8,192-token context with thinking 
 | `bash-error-recovery` | Observe an error, discover a path, and retry |  | yes |
 
 The smoke suite isolates basic tool invocation from autonomous shell-program synthesis. The full suite is intentionally a stretch suite: the 1B model remains stochastic and does not pass every full case consistently. In targeted three-seed repeats, exact editing passed 2/3 and error recovery passed 1/3, so neither is promoted into the stable core tier.
+
+The separate `linux-admin` suite adds 18 cases across four capability groups:
+
+| Group | Cases | Examples |
+| --- | ---: | --- |
+| Local manual lookup | 3 | `man grep`, `man find`, `man du` with filtered evidence |
+| Grep/search | 6 | auth failure count, active directives, recursive logs, severity aggregation |
+| `cat` interpretation | 4 | os-release, fstab, service status, resolver comparison |
+| Command selection | 5 | `df`, `free`, `systemctl`, `journalctl`, and `ss` scenarios |
 
 ## Quick start
 
@@ -47,6 +58,22 @@ Run the six-case stretch suite only when several minutes of CPU time are accepta
 mise run eval
 ```
 
+Run the larger Linux-admin suite with the fixed Q8 environment in two terminals:
+
+```bash
+mise run serve:linux-admin
+```
+
+```bash
+mise run eval:linux-admin
+```
+
+The measured 18-case run took about 11 minutes on a Ryzen 5 7430U. It is sequential and exits nonzero when any case fails, after writing the JSON report. Use targeted repeats instead of repeating the entire suite when possible:
+
+```bash
+mise run eval:linux-admin -- --case cat-fstab-read-only --repeat 3
+```
+
 Reports are written under `results/`. A failed case exits non-zero after writing its report. The server binds only to `127.0.0.1`.
 
 The unpatched Q4 baseline remains available:
@@ -69,6 +96,8 @@ mise run serve
 - task-scoped tools and requested-first-tool routing
 - up to three verifier-guided agent attempts and 12 total turns
 - sequential cases, five-second Bash timeout, read-only command allowlist
+
+The Linux-admin task keeps the Q8/8K/four-thread server but uses a smaller 384-token per-turn cap, a 64→48 thinking boundary, two verifier-guided attempts, six nominal turns, and the no-example `linux-admin` prompt. `linux-admin-examples` remains available for prompt comparisons; it was faster in a representative sample but showed harmful formatting transfer and was not selected.
 
 MiniCPM's published Think recommendation is temperature 0.9/top-p 0.95. In this harness, 0.8 plus a small repeat penalty was more reliable. Unlimited, 1,024-token, and 2,048-token thinking/generation trials frequently looped or exhausted the output allowance before a tool call. Thinking is never disabled; the live boundary asks llama.cpp to end the thinking segment and proceed to an action.
 
@@ -95,6 +124,8 @@ MINICPM_REASONING_BUDGET=96 mise run eval:smoke
 ## Why the llama.cpp patch exists
 
 pi-agent does not parse MiniCPM XML; it consumes standard OpenAI `tool_calls` returned by the server. The official [MiniCPM5 XML parser](https://github.com/OpenBMB/MiniCPM/blob/main/tool_parsers/minicpm5xml_tool_parser.py) preserves special tool tokens and normalizes common tokenizer artifacts. llama.cpp's MiniCPM parser correctly handles well-formed XML, but its current required-tool grammar permits arbitrary assistant content before the mandatory `<function>` block. MiniCPM can therefore consume `max_tokens` with prose and never reach the tool call even when `tool_choice` is `required`.
+
+Longer Linux-admin diagnostics also exposed occasional closing XML fragments inside the parsed Bash parameter. The harness narrowly removes only a trailing `</param></function>` artifact (with the observed optional `]`) before safety validation; embedded or multiline malformed XML stays blocked and is scored as a tool error.
 
 [`patches/llama-minicpm-required-tool.patch`](patches/llama-minicpm-required-tool.patch) removes that prose prefix only for required calls. Automatic tool choice is unchanged. The patch improved a three-seed Bash synthesis check from 1/3 on stock llama.cpp to 2/3 before other model errors became the limiting factor. It does not repair semantically wrong commands or malformed nested XML after repeated failures.
 
